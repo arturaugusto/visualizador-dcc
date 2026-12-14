@@ -35,6 +35,13 @@
     .metadata th{width:32%} .metadata td{overflow-wrap:anywhere} .range{margin-top:1.1rem}
     .plot-controls{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem 1.4rem;margin:.7rem 0}
     .plot-controls select{font:inherit;color:inherit;background:var(--card);max-width:100%}
+    .selectors{display:flex;flex-wrap:wrap;gap:.5rem 1rem;margin:.7rem 0}
+    .choice{display:grid;gap:.2rem;min-width:0;max-width:100%;font-weight:600}
+    .steps{display:flex;min-width:0}.steps button{font:inherit;padding:0 .65rem;color:inherit;background:var(--soft);border:1px solid var(--line);cursor:pointer}
+    .steps button:disabled{opacity:.45;cursor:default}
+    .selectors select{font:inherit;font-weight:400;max-width:100%;min-width:0;background:var(--card);color:inherit;padding:.3rem}
+    .graphs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr));gap:1rem}
+    .graphs>div{min-width:0}.measurements tr[aria-current="true"]{background:var(--active)}
     .plot{width:100%;min-width:0}.plot .u-legend{font-size:.85rem}
     .u-trend-tooltip{display:none;position:absolute;z-index:2;pointer-events:none;white-space:pre-line;
       background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:.3rem;padding:.3rem .6rem}
@@ -45,17 +52,25 @@
 <body>
 <main>
   <header><span class="eyebrow">PROCAL · METROLOGIA</span><h1>Visualizador de DCC</h1>
-    <p>Consulte um certificado digital de calibração e copie os resultados em CSV.</p></header>
-  <section id="drop" class="box" aria-label="Abrir certificado">
-    <div><h2>Arraste o arquivo XML para cá</h2><p class="help">O arquivo é lido no seu navegador, sem envio a um servidor.</p></div>
-    <label class="file button">Selecionar XML<input id="file" class="file-input" type="file" accept=".xml,application/xml,text/xml"></label>
+    <p>Consulte os resultados de uma calibração ou compare o histórico de um ponto do instrumento.</p></header>
+  <section id="drop" class="box" aria-label="Abrir certificados">
+    <div><h2>Arraste um ou mais arquivos XML</h2><p class="help">Selecione juntos os DCCs do mesmo instrumento. Uma nova seleção substitui a anterior. Os arquivos não saem do navegador.</p></div>
+    <label class="file button">Selecionar XML<input id="file" class="file-input" type="file" accept=".xml,application/xml,text/xml" multiple></label>
   </section>
   <p id="status" role="status" aria-live="polite"></p>
   <article id="report" hidden>
-    <section class="box"><span class="eyebrow">CERTIFICADO</span><h2 id="identifier"></h2><div id="metadata"></div></section>
-    <section class="box"><h2>Resultados por faixa</h2><div id="ranges"></div></section>
+    <section class="box"><span class="eyebrow">CERTIFICADO</span>
+      <div class="selectors"><div class="choice"><label for="calibration">Calibração de referência</label><select id="calibration"></select></div></div>
+      <h2 id="identifier"></h2><div id="metadata"></div></section>
+    <section class="box"><h2>Resultados por faixa</h2>
+      <div class="selectors"><div class="choice"><label for="range">Faixa</label><div class="steps">
+        <button type="button" id="range-prev" aria-label="Faixa anterior" title="Faixa anterior">‹</button><select id="range"></select><button type="button" id="range-next" aria-label="Próxima faixa" title="Próxima faixa">›</button>
+      </div></div><div class="choice"><label for="point">Ponto</label><div class="steps">
+        <button type="button" id="point-prev" aria-label="Ponto anterior" title="Ponto anterior">‹</button><select id="point"></select><button type="button" id="point-next" aria-label="Próximo ponto" title="Próximo ponto">›</button>
+      </div></div></div>
+      <div id="ranges"></div></section>
     <section class="box"><h2><label for="csv">CSV dos resultados</label></h2>
-      <p class="help">Uma linha por ponto, em todas as faixas. Separador: ponto e vírgula. Os números e códigos de unidade D-SI são os do XML. A probabilidade é uma fração; NaN significa não informada.</p>
+      <p class="help">Todas as faixas da calibração de referência. Separador: ponto e vírgula. Os números e códigos de unidade D-SI são os do XML. A probabilidade é uma fração; NaN significa não informada.</p>
       <textarea id="csv" rows="7" readonly spellcheck="false" wrap="off"></textarea>
       <button type="button" class="button" id="copy">Copiar CSV</button><span id="copied" role="status"></span></section>
   </article>
@@ -646,6 +661,159 @@ let errorChart = (data, xLabel, yLabel, xtime, width, height, xlog) => {
 
 }
 </script>
+<script>
+// Resolve a notação D-SI do cadastro para o DCC. Não converte valores de medição.
+(function (global) {
+  "use strict";
+  const text = v => String(v ?? "").trim();
+  const symbol = v => text(v).normalize("NFKC");
+  const slash = word => "\\" + word;
+  // Símbolos que já funcionam sem configuração. O vocabulário para edição também
+  // admite produtos e potências, por exemplo \metre\second\tothe{-1}.
+  const defaults = new Map(Object.entries({V:"volt", A:"ampere", W:"watt", Hz:"hertz", s:"second", m:"metre",
+    g:"gram", F:"farad", H:"henry", Ω:"ohm", Ohm:"ohm", ohm:"ohm", K:"kelvin", Pa:"pascal", N:"newton",
+    T:"tesla", S:"siemens", J:"joule", C:"coulomb", rad:"radian", "1":"one", "%":"percent", "°C":"degreecelsius",
+    "°":"degree", dB:"decibel"}));
+  const display = new Map([...defaults].map(([s,word]) => [word,s]));
+  for (const [word,s] of Object.entries({ohm:"Ω", kilogram:"kg", mole:"mol", candela:"cd", steradian:"sr",
+    lumen:"lm", lux:"lx", weber:"Wb", becquerel:"Bq", gray:"Gy", sievert:"Sv", katal:"kat", minute:"min",
+    hour:"h", day:"d", arcminute:"′", arcsecond:"″", hectare:"ha", litre:"L", tonne:"t", electronvolt:"eV",
+    dalton:"Da", astronomicalunit:"au", neper:"Np", bel:"B"})) display.set(word,s);
+  const prefixes = new Map(Object.entries({
+    q:["quecto",-30], r:["ronto",-27], y:["yocto",-24], z:["zepto",-21], a:["atto",-18], f:["femto",-15],
+    p:["pico",-12], n:["nano",-9], μ:["micro",-6], u:["micro",-6], m:["milli",-3], c:["centi",-2], d:["deci",-1],
+    da:["deca",1], h:["hecto",2], k:["kilo",3], M:["mega",6], G:["giga",9], T:["tera",12], P:["peta",15],
+    E:["exa",18], Z:["zetta",21], Y:["yotta",24], R:["ronna",27], Q:["quetta",30],
+  }));
+  const exponents = new Map(prefixes.values());
+  const prefixDisplay = new Map([...prefixes].map(([s,[word]]) => [word,s]));
+  prefixDisplay.set("micro","µ");
+  // O visualizador não tem acesso ao projeto: unidades compostas/desconhecidas
+  // permanecem legíveis na notação original e o CSV sempre preserva o XML.
+  function unitSymbol(code) {
+    if (!code.startsWith("\\")) return code;
+    const parts = code.slice(1).split("\\");
+    if (parts.length === 1) return display.get(parts[0]) || code;
+    return parts.length === 2 && prefixDisplay.has(parts[0]) && display.has(parts[1])
+      ? prefixDisplay.get(parts[0]) + display.get(parts[1]) : code;
+  }
+  const plainOnly = new Set(["one","percent","degree","degreecelsius","kilogram","minute","hour","day","decibel","bel","neper"]);
+  const canPrefix = code => /^\\[a-z]+$/.test(code) && !plainOnly.has(code.slice(1));
+  const referencedLevel = s => /^dB.+/.test(s);
+
+  function issue(message, kind, id) {
+    const e = new Error(message);
+    e.catalogKind = kind;
+    e.catalogId = typeof id === "string" && id.startsWith(kind + "+") ? id : kind;
+    throw e;
+  }
+  function validUnit(code) {
+    if (code.length > 200 || !code.startsWith("\\")) return false;
+    const parts = code.slice(1).split("\\");
+    for (let i = 0; i < parts.length;) {
+      const prefix = exponents.has(parts[i]) ? parts[i++] : "";
+      const base = parts[i++];
+      if (!display.has(base) || (prefix && plainOnly.has(base)) || (prefix === "kilo" && base === "gram")) return false;
+      if (/^tothe\{-?[1-9]\d*\}$/.test(parts[i])) {
+        if (base === "one") return false;
+        i++;
+      }
+    }
+    return true;
+  }
+  function prefixCode(doc, sym, where) {
+    const explicit = text(doc?.dsiNotation);
+    const name = explicit ? explicit.slice(1) : prefixes.get(sym)?.[0];
+    const code = name && slash(name);
+    if (!exponents.has(name) || (explicit && explicit !== code))
+      issue(where + ": prefixo sem notação D-SI válida: " + sym + ".", "prefix", doc?._id);
+    if (doc && (explicit || text(doc.value)) && Number(doc.value) !== Number("1e" + exponents.get(name)))
+      issue(where + ": " + code + " exige multiplicador 10^" + exponents.get(name) + ".", "prefix", doc._id);
+    return code;
+  }
+  function unitCode(doc, sym, where) {
+    if (referencedLevel(sym)) issue(where + ": unidade sem mapeamento D-SI: " + sym + ". A referência ou ponderação não pode ser omitida.", "unit", doc?._id);
+    const explicit = text(doc?.dsiNotation);
+    if (explicit && !validUnit(explicit)) issue(where + ": notação D-SI inválida: " + explicit + ".", "unit", doc._id);
+    return explicit || (defaults.has(sym) ? slash(defaults.get(sym)) : "");
+  }
+  function checkEdit(doc) {
+    if (!text(doc.dsiNotation)) return;
+    const sym = symbol(doc.symbol);
+    if (doc._id.startsWith("prefix+")) prefixCode(doc, sym, "Prefixo");
+    else unitCode(doc, sym, "Unidade");
+  }
+
+  // Carregar uma vez por emissão. São dois cadastros pequenos, offlineFirst;
+  // nada é acrescentado à consulta de OS, ao Word ou ao loop de pontos.
+  async function load(db) {
+    const sets = await Promise.all(["unit","prefix"].map(kind =>
+      db.allDocs({startkey:kind+"+",endkey:kind+"+\ufff0",include_docs:true,readCache:false})));
+    // O proxy lê estes cadastros da réplica mesmo online (complete:false).
+    // Não confundir essa marca com ausência de um registro efetivamente usado.
+    return resolver(...sets.map(res => res.rows.map(r => r.doc).filter(d => d && !d._deleted)), true);
+  }
+  function resolver(units = [], prefixDocs = [], requireLinked = false) {
+    const byId = new Map([...units,...prefixDocs].map(d => [d._id,d]));
+    const group = docs => {
+      const index = new Map();
+      for (const doc of docs) {
+        const key = symbol(doc.symbol);
+        if (!key) continue;
+        if (!index.has(key)) index.set(key,[]);
+        index.get(key).push(doc);
+      }
+      return index;
+    };
+    const unitIndex = group(units), prefixIndex = group(prefixDocs);
+    const prefixSymbols = [...new Set([...prefixIndex.keys(),...prefixes.keys()])];
+    function unique(docs, resolve, kind, sym, where) {
+      const codes = new Set((docs?.length ? docs : [null]).map(d => resolve(d,sym,where)));
+      if (codes.size !== 1) issue(where + ": cadastros com notações divergentes para " + sym + ".",kind);
+      return [...codes][0];
+    }
+    return (value,where,ref = {}) => {
+      const sym = symbol(value), base = byId.get(ref.unitId), pre = byId.get(ref.prefixId);
+      if (requireLinked) {
+        for (const [id, doc, kind] of [[ref.unitId,base,"unit"],[ref.prefixId,pre,"prefix"]]) {
+          if (id && !doc) issue(where + ": cadastro vinculado não disponível. Confira o vínculo e a sincronização.",kind,id);
+        }
+      }
+      const baseSym = symbol(base?.symbol);
+      if (referencedLevel(sym)) unitCode(unitIndex.get(sym)?.[0],sym,where);
+      const missing = (id) => issue(where + ": unidade sem mapeamento D-SI: " + (sym || "(vazia)") + ".", "unit", id);
+      function compose(p, u, preferredUnit, preferredPrefix) {
+        const code = unique(preferredUnit ? [preferredUnit] : unitIndex.get(u),unitCode,"unit",u,where);
+        if (!code) missing(preferredUnit?._id || unitIndex.get(u)?.[0]?._id);
+        if (!canPrefix(code))
+          issue(where + ": não é seguro aplicar um prefixo a " + code + ". Cadastre a notação do símbolo completo " + sym + ".", "unit");
+        const prefix = unique(preferredPrefix ? [preferredPrefix] : prefixIndex.get(p),prefixCode,"prefix",p,where);
+        return prefix === "\\kilo" && code === "\\gram" ? "\\kilogram" : prefix + code;
+      }
+      // Uma relação explícita identifica a unidade mesmo com símbolos homônimos.
+      // A unidade do formatador, por outro lado, pode ter OUTRO prefixo ou base.
+      const selectedPrefix = symbol(pre?.symbol);
+      if (baseSym && selectedPrefix && sym === selectedPrefix + baseSym && canPrefix(unitCode(base,baseSym,where))) {
+        return compose(selectedPrefix,baseSym,base,pre);
+      }
+      const exact = unitIndex.get(sym);
+      const exactCode = unique(baseSym === sym ? [base] : exact,unitCode,"unit",sym,where);
+      if (exactCode) return exactCode;
+      if (baseSym && sym.endsWith(baseSym) && sym !== baseSym) {
+        const p = sym.slice(0,-baseSym.length);
+        if (prefixSymbols.includes(p)) return compose(p,baseSym,base,pre && symbol(pre.symbol) === p ? pre : null);
+      }
+      const candidates = prefixSymbols.filter(p => sym.startsWith(p) &&
+        (unitIndex.has(sym.slice(p.length)) || defaults.has(sym.slice(p.length))));
+      if (candidates.length > 1) issue(where + ": decomposição ambígua de " + sym + "; cadastre a unidade completa.", "unit");
+      if (candidates.length) return compose(candidates[0],sym.slice(candidates[0].length));
+      missing(exact?.[0]?._id || (baseSym === sym ? base?._id : undefined));
+    };
+  }
+  global.URadDccUnits = {load, resolver, checkEdit, unitSymbol, prefixPowers:exponents, unitSuggestions:[...display.keys()].sort().map(slash),
+    prefixSuggestions:[...exponents.keys()].map(slash)};
+})(window);
+</script>
 <!-- END GENERATED CHART ASSETS -->
 <script>
 // Lê o perfil DCC do Procal localmente e usa as mesmas linhas na tabela e no CSV.
@@ -661,14 +829,7 @@ let errorChart = (data, xLabel, yLabel, xtime, width, height, xlog) => {
   const ids = node => children(child(node, "identifications"), "identification");
   const locationNames = new Map(Object.entries({laboratory:"Laboratório", customer:"Cliente", laboratoryBranch:"Filial do laboratório",
     customerBranch:"Filial do cliente", other:"Outro local"}));
-  const symbols = new Map(Object.entries({one:"1", percent:"%", degreecelsius:"°C", degree:"°", volt:"V", ampere:"A", watt:"W", hertz:"Hz",
-    second:"s", metre:"m", gram:"g", farad:"F", henry:"H", ohm:"Ω", kelvin:"K", pascal:"Pa", newton:"N", tesla:"T",
-    siemens:"S", joule:"J", coulomb:"C", radian:"rad", pico:"p", nano:"n", micro:"µ", milli:"m", centi:"c",
-    deci:"d", kilo:"k", mega:"M", giga:"G", tera:"T"}));
-  function unitSymbol(code) {
-    const tokens = code.split("\\").slice(1);
-    return code.startsWith("\\") && tokens.every(t => symbols.has(t)) ? tokens.map(t => symbols.get(t)).join("") : code;
-  }
+  const {unitSymbol, prefixPowers} = URadDccUnits;
   function address(person) {
     const place = child(person, "location");
     return ["street", "city", "state", "postCode", "countryCode"].map(key => val(place, key)).filter(Boolean).join(", ");
@@ -684,7 +845,13 @@ let errorChart = (data, xLabel, yLabel, xtime, width, height, xlog) => {
       ["Local de execução",locationNames.get(location) || location], ["Laboratório",content(lab)], ["Endereço do laboratório",address(lab)],
       ["Cliente",content(customer)], ["Endereço do cliente",address(customer)],
     ];
-    for (const item of children(child(admin,"items"),"item")) {
+    const items = children(child(admin,"items"),"item");
+    const item = items.length === 1 ? items[0] : null;
+    const itemId = issuer => {
+      const matches = ids(item).filter(id => val(id,"issuer") === issuer);
+      return matches.length === 1 ? val(matches[0],"value") : "";
+    };
+    for (const item of items) {
       rows.push(["Instrumento",content(item)], ["Fabricante",content(child(item,"manufacturer"))], ["Modelo",val(item,"model")]);
       for (const id of ids(item)) rows.push([val(id,"issuer") === "manufacturer" ? "Número de série" : "Identificação do instrumento",val(id,"value")]);
     }
@@ -693,7 +860,9 @@ let errorChart = (data, xLabel, yLabel, xtime, width, height, xlog) => {
       rows.push([content(s) || "Declaração",content(s,"description")], ["Certificado de origem",val(s,"reference")]);
     for (const sw of children(child(admin,"dccSoftware"),"software"))
       rows.push(["Software de geração",[content(sw),val(sw,"release")].filter(Boolean).join(" ")]);
-    return {identifier:val(core,"uniqueIdentifier"), metadata:rows.filter(([,value]) => value)};
+    return {identifier:val(core,"uniqueIdentifier"), lab:content(lab), date:val(core,"endPerformanceDate") || val(core,"beginPerformanceDate"),
+      instrument:{serial:itemId("manufacturer"),tag:itemId("owner"),owner:content(customer),
+        maker:content(child(item,"manufacturer")),model:val(item,"model")}, metadata:rows.filter(([,value]) => value)};
   }
   function readPoint(result) {
     const list = child(child(result,"data"),"list");
@@ -760,19 +929,64 @@ let errorChart = (data, xLabel, yLabel, xtime, width, height, xlog) => {
     return /[;"\r\n]/.test(safe) ? '"' + safe.replace(/"/g,'""') + '"' : safe;
   }
   // Plot coordinates may need a different prefix than the declared result. Never change the table/CSV.
-  const powers = new Map(Object.entries({pico:-12,nano:-9,micro:-6,milli:-3,centi:-2,deci:-1,kilo:3,mega:6,giga:9,tera:12}));
+  function unitParts(code) {
+    if (code === "\\kilogram") return ["\\gram",3];
+    const t = code.split("\\");
+    return t.length === 3 && !t[0] && prefixPowers.has(t[1]) ? ["\\"+t[2],prefixPowers.get(t[1])] : [code,0];
+  }
   function scaleTo(value, unit, target) {
     if (!unit || !target || !value.trim() || !Number.isFinite(Number(value))) return null;
     if (unit === target) return Number(value);
-    const parts = code => {
-      const t = code.split("\\").slice(1);
-      return t.length === 1 ? [t[0],0] : t.length === 2 && powers.has(t[0]) ? [t[1],powers.get(t[0])] : [];
-    };
-    const [a,pa] = parts(unit), [b,pb] = parts(target);
+    const [a,pa] = unitParts(unit), [b,pb] = unitParts(target);
     const n = Number(value) * (10 ** (pa-pb));
     return a && a === b && Number.isFinite(n) ? n : null;
   }
-  const cleanupCharts = [];
+  // Identidade decimal, não uma comparação aproximada de leituras. 1,000 V
+  // (1.000 no XML) e 1000 mV são o mesmo nominal sem arredondar via Number.
+  function quantityKey(value,unit) {
+    const m = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(value);
+    if (!m || !(m[2] || m[3])) return null;
+    const [base,power] = unitParts(unit), digits = (m[2]+(m[3] || "")).replace(/^0+/,"");
+    if (!digits) return [base,"0"];
+    const coeff = digits.replace(/0+$/,"");
+    const exp = Number(m[4] || 0) + power - (m[3] || "").length + digits.length - coeff.length;
+    return Number.isSafeInteger(exp) ? [base,(m[1] === "-" ? "-" : "")+coeff,exp] : null;
+  }
+  const clean = s => s.normalize("NFC").trim().replace(/\s+/g," ");
+  function pointKey(p) {
+    const nominal = p.nominal ? quantityKey(p.nominal,p.nominalUnit) : p.VN ? quantityKey(p.VN,p.unit) : null;
+    if (!nominal) return null; // VI e a posição da linha não identificam o ponto.
+    const conditions = p.conditions.map(c => JSON.stringify([clean(c.name),quantityKey(c.value,c.unit) || [c.unit,c.value]])).sort();
+    return JSON.stringify([nominal,conditions,conditions.length ? "" : clean(p.influences)]);
+  }
+  function uniqueIndex(items,key) {
+    const map = new Map();
+    for (const item of items) {
+      const k = key(item);
+      if (k) map.set(k,map.has(k) ? null : item);
+    }
+    return map; // null: correspondência ambígua, não escolher a primeira.
+  }
+  function sameInstrument(certs) {
+    const values = key => certs.map(c => clean(c.instrument[key]));
+    const known = s => !!s && !/^(?:[-–—]+|n\/?a|s\/n|não (?:informad[oa]|se aplica)|sem série)$/i.test(s);
+    const shared = key => values(key).every(known) && new Set(values(key)).size === 1;
+    const conflict = key => new Set(values(key).filter(known)).size > 1;
+    return !["serial","maker","model"].some(conflict) && (shared("serial") || (shared("tag") && shared("owner")));
+  }
+  // Range chart and point history share the Procal renderer and dispose observers
+  // independently: changing only the point must preserve the range chart's zoom.
+  function plotChart(plot, cfg) {
+    for (const s of cfg.opts.series) if (s.__type === "limit") { s.show = false; s.__legendHidden = true; }
+    for (const axis of cfg.opts.axes) axis.stroke = getComputedStyle(plot).color;
+    cfg.opts.axes[1].values = (_,values) => values.map(v => String(Number(v.toPrecision(5))));
+    const chart = new uPlot(cfg.opts,cfg.data,plot);
+    const observer = new ResizeObserver(() => {
+      if (plot.clientWidth && chart.width !== plot.clientWidth) chart.setSize({width:plot.clientWidth,height:290});
+    });
+    observer.observe(plot);
+    return () => {observer.disconnect(); chart.destroy();};
+  }
   function mountChart(host, range) {
     const controls = el("div"), axis = el("select"), log = el("input"), message = el("p"), plot = el("div");
     controls.className = "plot-controls"; plot.className = "plot"; message.className = "help";
@@ -786,10 +1000,10 @@ let errorChart = (data, xLabel, yLabel, xtime, width, height, xlog) => {
     const xLabel = el("label","Eixo X: "), logLabel = el("label");
     xLabel.append(axis); logLabel.append(log," Escala logarítmica");
     controls.append(xLabel,logLabel); host.append(controls,plot,message);
-    let chart;
+    let dispose;
     const coordinate = p => p.VI || p.VN ? {value:p.VI || p.VN,unit:p.unit} : {value:p.nominal,unit:p.nominalUnit};
     function draw() {
-      chart?.destroy(); chart = null;
+      dispose?.(); dispose = null;
       const key = axis.value, yUnit = range.rows[0].unit;
       const xUnit = key ? units.get(key) : range.rows.map(coordinate).find(q => q.value)?.unit;
       const points = [], groups = new Map();
@@ -831,11 +1045,7 @@ let errorChart = (data, xLabel, yLabel, xtime, width, height, xlog) => {
         const x = xs[0], delta = Math.abs(x) * .05 || 1;
         cfg.opts.scales.x.range = () => [x-delta,x+delta];
       }
-      for (const s of cfg.opts.series) if (s.__type === "limit") { s.show = false; s.__legendHidden = true; }
-      const ink = getComputedStyle(plot).color;
-      for (const axisOpts of cfg.opts.axes) axisOpts.stroke = ink;
-      cfg.opts.axes[1].values = (_,values) => values.map(v => String(Number(v.toPrecision(5))));
-      chart = new uPlot(cfg.opts,cfg.data,plot);
+      dispose = plotChart(plot,cfg);
     }
     function redraw() {
       try { draw(); }
@@ -847,11 +1057,7 @@ let errorChart = (data, xLabel, yLabel, xtime, width, height, xlog) => {
     }
     axis.onchange = log.onchange = redraw;
     redraw();
-    const observer = new ResizeObserver(() => {
-      if (chart && plot.clientWidth && chart.width !== plot.clientWidth) chart.setSize({width:plot.clientWidth,height:290});
-    });
-    observer.observe(plot);
-    cleanupCharts.push(() => {observer.disconnect(); chart?.destroy();});
+    return () => dispose?.();
   }
   const percent = new Intl.NumberFormat("pt-BR",{style:"percent",maximumFractionDigits:12});
   function probabilityGroups(rows) {
@@ -864,53 +1070,160 @@ let errorChart = (data, xLabel, yLabel, xtime, width, height, xlog) => {
     return groups;
   }
   const probabilityLabel = p => p == null ? "Não informada" : percent.format(p);
-  function display(cert) {
+  let certificates = [], cert, range, point, disposeRange, disposeHistory;
+  let request = 0;
+  const dateLabel = date => date ? date.split("-").reverse().join("/") : "Sem data";
+  function dateSeconds(date) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+    const ms = Date.parse(date+"T00:00:00Z");
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0,10) === date ? ms/1000 : null;
+  }
+  function pointLabel(p) {
+    return [p.point, [p.nominal || p.VN,unitSymbol(p.nominal ? p.nominalUnit : p.VN ? p.unit : "")].filter(Boolean).join(" "),
+      p.influences].filter(Boolean).join(" · ");
+  }
+  function showPoint() {
+    disposeHistory?.(); disposeHistory = null;
+    point = range.rows[$("point").selectedIndex];
+    updateSteps($("point"));
+    const body = $("ranges").querySelector(".measurements tbody");
+    body.querySelector("tr[aria-current]")?.removeAttribute("aria-current");
+    body.rows[$("point").selectedIndex].setAttribute("aria-current","true");
+    if (certificates.length < 2) return;
+    const host = $("history");
+    host.replaceChildren(el("h3","Tendência do ponto"));
+    const key = pointKey(point), series = [];
+    const rangeKey = clean(range.name);
+    if (key && cert.rangeIndex.get(rangeKey) === range && range.pointIndex.get(key) === point) {
+      for (const other of certificates) {
+        const p = other.rangeIndex.get(rangeKey)?.pointIndex.get(key);
+        const x = dateSeconds(other.date);
+        if (!p || x == null) continue;
+        const y = scaleTo(p.error,p.unit,point.unit), U = scaleTo(p.U,p.unit,point.unit);
+        if (y == null || U == null) continue;
+        const unit = unitSymbol(p.unit);
+        series.push({x,y,U,tooltip:{lines:[dateLabel(other.date)+" · "+other.identifier,
+          pointLabel(p),"Erro: "+p.error+" "+unit,"U: "+p.U+" "+unit]}});
+      }
+    }
+    if (series.length < 2 || dateSeconds(cert.date) == null) {
+      host.append(el("p","Sem histórico comparável para este ponto. Confira o nominal, as influências e a identificação da faixa."));
+      return;
+    }
+    const plot = el("div"), info = el("p",series.length+" de "+certificates.length+" calibrações comparáveis.");
+    plot.className = "plot"; info.className = "help"; host.append(plot,info);
+    const yUnit = unitSymbol(point.unit);
+    try {
+      const cfg = errorChart({series:[{name:"Erro",data:series.sort((a,b)=>a.x-b.x)}]},"Data da calibração","Erro ("+yUnit+")",true,plot.clientWidth,290);
+      cfg.opts.tzDate = ts => uPlot.tzDate(new Date(ts*1000),"UTC");
+      if (series[0].x === series.at(-1).x) cfg.opts.scales.x.range = () => [series[0].x-86400,series[0].x+86400];
+      cfg.opts.series[0].label = "Data";
+      cfg.opts.series[1].label = "Erro ± U ("+yUnit+")";
+      disposeHistory = plotChart(plot,cfg);
+    } catch (err) {
+      plot.replaceChildren(); info.textContent = "Gráfico indisponível. Os resultados estão na tabela.";
+      console.warn("DCC: tendência indisponível",err);
+    }
+  }
+  function options(select,items,label,preferred) {
+    const fragment = document.createDocumentFragment();
+    items.forEach((item,i) => fragment.append(new Option(label(item),String(i))));
+    select.replaceChildren(fragment);
+    select.selectedIndex = Math.max(0,items.indexOf(preferred));
+  }
+  function showRange(preferredPoint) {
+    disposeRange?.(); disposeRange = null;
+    disposeHistory?.(); disposeHistory = null;
+    range = cert.ranges[$("range").selectedIndex];
+    updateSteps($("range"));
+    options($("point"),range.rows,pointLabel,range.pointIndex.get(preferredPoint));
+    const group = el("section"); group.className = "range"; group.append(el("h3",range.name));
+    if (!cert.commonProbability) {
+      const groups = probabilityGroups(range.rows);
+      for (const [probability,points] of groups) group.append(el("p","Abrangência: " + probabilityLabel(probability) +
+        (groups.size > 1 ? " · " + points.join(", ") : "")));
+    }
+    const graphs = el("div"), chart = el("div");
+    graphs.className = "graphs"; chart.append(el("h3","Erro por ponto da faixa")); graphs.append(chart);
+    if (certificates.length > 1) { const history = el("div"); history.id = "history"; graphs.append(history); }
+    const visible = columns.filter(([key]) => key !== "probability" && (!optional.has(key) || range.rows.some(p => p[key])));
+    group.append(graphs,table(visible.map(([,title]) => title),range.rows.map(p => visible.map(([k]) =>
+      k === "unit" || k === "nominalUnit" ? unitSymbol(p[k]) : p[k]))));
+    $("ranges").replaceChildren(group);
+    disposeRange = mountChart(chart,range);
+    showPoint();
+  }
+  function display() {
+    const oldRange = range && clean(range.name), oldPoint = point && pointKey(point);
+    const keepPoint = range && cert.rangeIndex.get(oldRange) === range && range.pointIndex.get(oldPoint) === point;
+    cert = certificates[$("calibration").selectedIndex];
     $("identifier").textContent = cert.identifier;
     const probabilities = probabilityGroups(cert.ranges.flatMap(r => r.rows));
-    const common = probabilities.size === 1;
+    cert.commonProbability = probabilities.size === 1;
     $("metadata").replaceChildren(table(null,[...cert.metadata,["Probabilidade de abrangência",
-      common ? probabilityLabel(probabilities.keys().next().value) : "Varia; consulte os resultados por faixa."]],true));
+      cert.commonProbability ? probabilityLabel(probabilities.keys().next().value) : "Varia; consulte os resultados por faixa."]],true));
     const active = columns.filter(([key]) => !optional.has(key) || cert.ranges.some(r => r.rows.some(p => p[key] !== "")));
-    const visible = active.filter(([key]) => key !== "probability"), fragment = document.createDocumentFragment(), charts = [];
     const conditionNames = [...new Set(cert.ranges.flatMap(r => r.rows.flatMap(p => p.conditions.map(c => c.name))))];
     const csv = [["Faixa",...active.map(([,title]) => title),...conditionNames.flatMap(n => ["Influência: "+n,"Unidade: "+n])]];
-    const unitKeys = new Set(["unit","nominalUnit"]);
-    for (const r of cert.ranges) {
-      const group = el("section"); group.className = "range"; group.append(el("h3",r.name));
-      if (!common) {
-        const groups = probabilityGroups(r.rows);
-        for (const [probability,points] of groups) group.append(el("p","Abrangência: " + probabilityLabel(probability) +
-          (groups.size > 1 ? " · " + points.join(", ") : "")));
-      }
-      const graph = el("div"); group.append(graph); charts.push([graph,r]);
-      group.append(table(visible.map(([,title]) => title),r.rows.map(p => {
+    for (const r of cert.ranges) for (const p of r.rows) {
         const byName = new Map(p.conditions.map(c => [c.name,c]));
         csv.push([r.name,...active.map(([key]) => p[key]),...conditionNames.flatMap(name => {
           const c = byName.get(name); return [c?.value || "", c?.unit || ""];
         })]);
-        return visible.map(([key]) => unitKeys.has(key) ? unitSymbol(p[key]) : p[key]);
-      })));
-      fragment.append(group);
     }
-    $("ranges").replaceChildren(fragment);
     $("csv").value = csv.map(row => row.map(csvField).join(";")).join("\r\n");
+    $("copied").textContent = "";
     $("report").hidden = false;
-    for (const [host,range] of charts) mountChart(host,range);
+    const matchingRange = cert.rangeIndex.get(oldRange);
+    options($("range"),cert.ranges,r=>r.name,matchingRange);
+    showRange(matchingRange && keepPoint ? oldPoint : null);
   }
-  let request = 0;
+  $("calibration").onchange = display;
+  $("range").onchange = () => showRange(null);
+  $("point").onchange = showPoint;
+  function updateSteps(select) {
+    $(select.id+"-prev").disabled = select.selectedIndex <= 0;
+    $(select.id+"-next").disabled = select.selectedIndex >= select.length-1;
+  }
+  for (const id of ["range","point"]) for (const [button,step] of [["prev",-1],["next",1]]) {
+    $(id+"-"+button).onclick = () => { $(id).selectedIndex += step; $(id).dispatchEvent(new Event("change")); };
+  }
   async function open(files) {
     const current = ++request;
-    for (const cleanup of cleanupCharts.splice(0)) cleanup();
+    files = Array.from(files);
+    disposeRange?.(); disposeHistory?.(); disposeRange = disposeHistory = null;
+    certificates = []; cert = range = point = null;
     $("report").hidden = true; $("csv").value = ""; $("copied").textContent = ""; $("status").className = "";
     try {
-      if (files.length !== 1) throw new Error("Selecione apenas um arquivo XML por vez.");
-      const file = files[0];
-      if (file.size > 25 * 1024 * 1024) throw new Error("O limite deste visualizador é 25 MiB por XML.");
-      $("status").textContent = "Lendo " + file.name + "…";
-      const xml = await file.text();
-      if (current !== request) return;
-      const cert = parse(xml); display(cert);
-      $("status").textContent = file.name + " · Faixas: " + cert.ranges.length + " · Pontos: " + cert.ranges.reduce((n,r) => n+r.rows.length,0);
+      if (!files.length) throw new Error("Selecione ao menos um arquivo XML.");
+      if (files.some(f=>f.size>25*1024*1024) || files.reduce((sum,f)=>sum+f.size,0)>100*1024*1024)
+        throw new Error("O limite é 25 MiB por XML e 100 MiB por seleção.");
+      const unique = new Map();
+      for (const file of files) {
+        $("status").textContent = "Lendo " + file.name + "…";
+        const xml = await file.text();
+        if (current !== request) return;
+        let entry;
+        try { entry = parse(xml); } catch (e) { throw new Error(file.name+": "+e.message); }
+        const key = JSON.stringify([entry.lab,entry.identifier]);
+        const previous = unique.get(key);
+        if (previous && JSON.stringify(previous) !== JSON.stringify(entry))
+          throw new Error("Há versões diferentes do certificado "+entry.identifier+" do mesmo laboratório. Selecione apenas uma.");
+        if (!previous) unique.set(key,entry);
+      }
+      const batch = [...unique.values()];
+      if (batch.length > 1 && !sameInstrument(batch))
+        throw new Error("Não foi possível confirmar o mesmo instrumento em todos os XMLs. Confira a série ou a identificação do proprietário, o modelo e o fabricante.");
+      for (const c of batch) {
+        c.rangeIndex = uniqueIndex(c.ranges,r=>clean(r.name));
+        for (const r of c.ranges) r.pointIndex = uniqueIndex(r.rows,pointKey);
+      }
+      certificates = batch.sort((a,b)=>(dateSeconds(b.date) ?? -Infinity)-(dateSeconds(a.date) ?? -Infinity) ||
+        b.identifier.localeCompare(a.identifier,"pt-BR",{numeric:true}) || a.lab.localeCompare(b.lab));
+      options($("calibration"),certificates,c=>dateLabel(c.date)+" · "+c.identifier+" · "+c.lab);
+      display();
+      $("status").textContent = (certificates.length === 1 ? "1 calibração carregada." : certificates.length+" calibrações carregadas.")+
+        (files.length > batch.length ? " Cópias repetidas foram ignoradas." : "");
     } catch (e) {
       if (current === request) { $("status").className = "error"; $("status").textContent = e.message; }
     }
@@ -921,9 +1234,9 @@ let errorChart = (data, xLabel, yLabel, xtime, width, height, xlog) => {
   drop.addEventListener("dragleave", e => { if (!drop.contains(e.relatedTarget)) drop.classList.remove("active"); });
   drop.addEventListener("drop", e => { e.preventDefault(); drop.classList.remove("active"); open(e.dataTransfer.files); });
   $("copy").addEventListener("click", async () => {
-    const current = request;
-    try { await navigator.clipboard.writeText($("csv").value); if (current === request) $("copied").textContent = " CSV copiado."; }
-    catch { if (current === request) { $("csv").focus(); $("csv").select(); $("copied").textContent = " Texto selecionado. Use a opção Copiar do dispositivo."; } }
+    const source = cert;
+    try { await navigator.clipboard.writeText($("csv").value); if (source === cert) $("copied").textContent = " CSV copiado."; }
+    catch { if (source === cert) { $("csv").focus(); $("csv").select(); $("copied").textContent = " Texto selecionado. Use a opção Copiar do dispositivo."; } }
   });
 })();
 </script>
